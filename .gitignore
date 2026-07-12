@@ -1,3 +1,11 @@
+# PlatformIO build output and IDE files
 .pio/
 .vscode/
+.idea/
+
+# Secrets (WiFi credentials injected at build time by load_env.py)
 .env
+
+# Local tool state
+.claude/settings.local.json
+*.bak
