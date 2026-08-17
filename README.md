@@ -24,8 +24,9 @@ A bedside button that toggles a TP-Link Kasa HS200 light switch over the local n
 ## How it works
 
 - On first boot the device connects to WiFi, broadcasts a discovery request for up to 30 seconds, and pairs with the first HS200 it finds. The pairing (IP + device ID) is saved to flash so it survives power cycles.
-- On later boots it contacts the saved switch directly; if the switch is unreachable (e.g. its IP changed) it automatically rediscovers.
-- The device reboots itself every 24 hours and drops into a low-power mode (WiFi stays connected) after 5 minutes of inactivity — a button press wakes it and sends the toggle immediately.
+- On later boots it contacts the saved switch directly, checking that the device ID still matches — if the address was reassigned to a different device, or the switch is unreachable, it rediscovers rather than toggling the wrong light.
+- Recovery is automatic. While unpaired it retries discovery every 60 seconds (once WiFi is up), and a failed toggle retries, then rediscovers. A power cut that reboots both devices sorts itself out within about a minute.
+- The device stays fully awake and connected at all times, so a button press sends the toggle immediately. It reboots itself every 24 hours.
 
 ## Usage
 

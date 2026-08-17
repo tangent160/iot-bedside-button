@@ -78,10 +78,12 @@ static String kasaCommand(const IPAddress &ip, const char *json) {
   return result;
 }
 
-static int parseRelayState(const String &json) {
+static int parseRelayState(const String &json, String *deviceId) {
   JsonDocument doc;
   if (deserializeJson(doc, json)) return -1;
-  JsonVariant rs = doc["system"]["get_sysinfo"]["relay_state"];
+  JsonVariant info = doc["system"]["get_sysinfo"];
+  if (deviceId) *deviceId = (const char *)(info["deviceId"] | "");
+  JsonVariant rs = info["relay_state"];
   return rs.isNull() ? -1 : rs.as<int>();
 }
 
@@ -143,10 +145,10 @@ bool kasaDiscover(KasaDevice &out, uint32_t timeoutMs) {
   return false;
 }
 
-int kasaGetStatus(const IPAddress &ip) {
+int kasaGetStatus(const IPAddress &ip, String *deviceId) {
   String reply = kasaCommand(ip, SYSINFO_CMD);
   if (reply.isEmpty()) return -1;
-  return parseRelayState(reply);
+  return parseRelayState(reply, deviceId);
 }
 
 bool kasaSetRelay(const IPAddress &ip, int state) {

@@ -18,7 +18,9 @@ struct KasaDevice {
 bool kasaDiscover(KasaDevice &out, uint32_t timeoutMs = 30000);
 
 // Query relay state of a device. Returns 0/1, or -1 on error.
-int kasaGetStatus(const IPAddress &ip);
+// If deviceId is non-null it receives the device's ID, so callers can confirm
+// the address still belongs to the device they paired with.
+int kasaGetStatus(const IPAddress &ip, String *deviceId = nullptr);
 
 // Set relay state (0/1). Returns true on success.
 bool kasaSetRelay(const IPAddress &ip, int state);

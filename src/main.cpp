@@ -8,8 +8,11 @@
 static constexpr int LED_PIN = 27;
 static constexpr uint32_t LONG_PRESS_MS = 5000;
 static constexpr uint32_t DISCOVERY_TIMEOUT_MS = 30000;
+// Shorter window for automatic background retries, so an unpaired button is
+// only unresponsive for a few seconds at a time.
+static constexpr uint32_t RETRY_DISCOVERY_MS = 5000;
+static constexpr uint32_t RETRY_INTERVAL_MS = 60000;
 static constexpr uint32_t WIFI_TIMEOUT_MS = 30000;
-static constexpr uint32_t IDLE_TIMEOUT_MS = 5UL * 60 * 1000;
 static constexpr uint32_t REBOOT_INTERVAL_MS = 24UL * 60 * 60 * 1000;
 
 static Preferences prefs;
@@ -17,9 +20,8 @@ static IPAddress kasaIp;
 static bool paired = false;
 static int relayState = -1;
 
-static bool lowPower = false;
-static uint32_t lastActivityMs = 0;
 static bool longPressHandled = false;
+static uint32_t lastPairAttemptMs = 0;
 
 // Blocks until connected; retries after each timeout.
 static void connectWifi() {
@@ -49,9 +51,10 @@ static void savePairing(const KasaDevice &dev) {
 }
 
 // Discover an HS200 on the LAN, save it, and update state.
-static bool pairDevice() {
+static bool pairDevice(uint32_t timeoutMs = DISCOVERY_TIMEOUT_MS) {
+  lastPairAttemptMs = millis();
   KasaDevice dev;
-  if (!kasaDiscover(dev, DISCOVERY_TIMEOUT_MS)) {
+  if (!kasaDiscover(dev, timeoutMs)) {
     paired = false;
     return false;
   }
@@ -62,46 +65,60 @@ static bool pairDevice() {
   return true;
 }
 
-// Boot: use saved device if it responds; otherwise (re)discover.
-static void initKasa() {
+// Try the saved device. Requires the deviceId to match, so a DHCP reassignment
+// can't leave us toggling whatever else has taken over that address.
+static bool trySavedDevice() {
   String savedIp = prefs.getString("ip", "");
-  if (!savedIp.isEmpty() && kasaIp.fromString(savedIp)) {
-    Serial.printf("Trying saved Kasa device at %s\n", savedIp.c_str());
-    int state = kasaGetStatus(kasaIp);
-    if (state >= 0) {
-      relayState = state;
-      paired = true;
-      Serial.printf("Saved device OK, relay=%d\n", state);
-      return;
-    }
-    Serial.println("Saved device unreachable, rediscovering");
+  String savedId = prefs.getString("deviceId", "");
+  if (savedIp.isEmpty() || !kasaIp.fromString(savedIp)) return false;
+
+  Serial.printf("Trying saved Kasa device at %s\n", savedIp.c_str());
+  String seenId;
+  int state = kasaGetStatus(kasaIp, &seenId);
+  if (state < 0) {
+    Serial.println("Saved device unreachable");
+    return false;
   }
+  if (!savedId.isEmpty() && seenId != savedId) {
+    Serial.printf("Device at %s is %s, expected %s\n", savedIp.c_str(),
+                  seenId.c_str(), savedId.c_str());
+    return false;
+  }
+  relayState = state;
+  paired = true;
+  Serial.printf("Saved device OK, relay=%d\n", state);
+  return true;
+}
+
+// Boot: use the saved device if it checks out; otherwise discover.
+static void initKasa() {
+  if (trySavedDevice()) return;
+  Serial.println("Rediscovering");
   pairDevice();
 }
 
-static void enterLowPower() {
-  Serial.println("Entering low power mode");
-  lowPower = true;
-  setCpuFrequencyMhz(80);
-  WiFi.setSleep(WIFI_PS_MAX_MODEM);
-}
-
-static void exitLowPower() {
-  lowPower = false;
-  setCpuFrequencyMhz(240);
-  WiFi.setSleep(false);
-  Serial.println("Exiting low power mode");
-}
-
+// Toggle, retrying once for a dropped packet, then rediscovering in case the
+// switch moved to a new address.
 static void handleToggle() {
-  if (!paired) {
+  if (!paired && !pairDevice(RETRY_DISCOVERY_MS)) {
     Serial.println("Not paired; hold button 5s to pair");
     return;
   }
+
   int result = kasaToggle(kasaIp);
+  if (result < 0) {
+    Serial.println("Toggle failed, retrying");
+    result = kasaToggle(kasaIp);
+  }
+  if (result < 0) {
+    Serial.println("Toggle failed, rediscovering");
+    if (pairDevice(RETRY_DISCOVERY_MS)) result = kasaToggle(kasaIp);
+  }
+
   if (result < 0) {
     Serial.println("Toggle failed");
     relayState = -1;
+    paired = false;  // let the background retry keep trying
   } else {
     Serial.printf("Toggled, relay=%d\n", result);
     relayState = result;
@@ -131,24 +148,18 @@ void setup() {
   prefs.begin("kasa", false);
   connectWifi();
   initKasa();
-  lastActivityMs = millis();
 }
 
 void loop() {
   M5.update();
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (lowPower) exitLowPower();
     Serial.println("WiFi lost, reconnecting...");
     connectWifi();
   }
 
-  bool activity = false;
-
   if (M5.BtnA.pressedFor(LONG_PRESS_MS) && !longPressHandled) {
     longPressHandled = true;
-    activity = true;
-    if (lowPower) exitLowPower();
     handlePairingReset();
   }
 
@@ -156,16 +167,16 @@ void loop() {
     if (longPressHandled) {
       longPressHandled = false;  // don't also toggle after a long hold
     } else {
-      activity = true;
-      if (lowPower) exitLowPower();
       handleToggle();
     }
   }
 
-  if (activity) {
-    lastActivityMs = millis();
-  } else if (!lowPower && millis() - lastActivityMs > IDLE_TIMEOUT_MS) {
-    enterLowPower();
+  // Recover on our own from a switch that was offline at boot (e.g. a power cut
+  // that rebooted both devices). WiFi is connected by this point: the check
+  // above blocks until it is, so discovery never runs without a network.
+  if (!paired && millis() - lastPairAttemptMs > RETRY_INTERVAL_MS) {
+    Serial.println("Unpaired, retrying discovery");
+    pairDevice(RETRY_DISCOVERY_MS);
   }
 
   // Daily reboot for long-term robustness; button handlers above have
